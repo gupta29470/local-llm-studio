@@ -1,0 +1,250 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Local LLM Studio</title>
+<link rel="icon" href="/static/favicon.svg" type="image/svg+xml" />
+<link rel="stylesheet" href="/static/styles.css?v=71" />
+</head>
+<body>
+<div class="app">
+
+  <!-- ── sidebar ─────────────────────────────────────────────── -->
+  <aside class="sidebar">
+    <div class="brand">
+      <span class="mark"></span>
+      <span class="wordmark">Local LLM Studio</span>
+    </div>
+
+    <div class="model-picker">
+      <button class="model-button" id="modelButton">
+        <span class="dot" id="modelDot"></span>
+        <span class="model-name" id="modelName">no model</span>
+        <span class="chev">▾</span>
+      </button>
+      <div class="model-meta" id="modelMeta">not loaded · cold</div>
+      <div class="adapter-chip" id="adapterChip" hidden></div>
+      <div class="model-menu" id="modelMenu" hidden></div>
+    </div>
+
+    <nav class="nav">
+      <a href="#chat"        class="nav-item" data-view="chat">Chat</a>
+      <a href="#playground"  class="nav-item" data-view="playground">Playground</a>
+      <a href="#benchmarks"  class="nav-item" data-view="benchmarks">Benchmarks</a>
+      <a href="#system"      class="nav-item" data-view="system">System</a>
+      <a href="#logs"        class="nav-item" data-view="logs">Logs</a>
+    </nav>
+
+    <div class="side-foot">
+      <span class="mono" id="footStats">— requests</span>
+      <button class="icon-button" id="powerButton" title="Unload model">⏻</button>
+    </div>
+  </aside>
+
+  <!-- ── main ────────────────────────────────────────────────── -->
+  <main class="main">
+
+    <!-- CHAT -->
+    <section class="view" id="view-chat">
+      <div class="chat-layout">
+        <div class="chat-column">
+          <div class="chat-head">
+            <div class="segmented" id="variantSwitch">
+              <button data-variant="base">Base · general</button>
+              <button data-variant="finetuned" class="active">Finetuned · store</button>
+            </div>
+            <span class="muted small mono" id="variantNote"></span>
+            <span class="spacer"></span>
+            <button class="ghost jump-latest" id="jumpLatest" type="button" hidden>↓ latest</button>
+            <button class="ghost" id="clearChat">clear</button>
+          </div>
+          <div class="messages" id="messages">
+            <div class="empty" id="chatEmpty">
+              <div class="empty-title">Chat with Hannah — on your machine.</div>
+              <div class="empty-sub" id="emptySub">4.5 B parameters, 4-bit, local inference.</div>
+              <div class="suggestions" id="suggestions"></div>
+            </div>
+          </div>
+
+          <div class="composer">
+            <textarea id="prompt" rows="1"
+              placeholder="Message Hannah…  (Enter to send, Shift+Enter for newline)"></textarea>
+            <div class="composer-bar">
+              <button class="ghost" id="tempButton">
+                temp <span class="mono" id="tempValue">0.0</span>
+                · <span class="mono">4096 tok</span>
+              </button>
+              <div class="temp-popover" id="tempPopover" hidden>
+                <input type="range" id="tempSlider" min="0" max="2" step="0.1" value="0.35" />
+                <div class="row-between mono small">
+                  <span>precise</span><span>creative</span>
+                </div>
+                <div class="pop-sep"></div>
+                <div class="row-between mono small">
+                  <span>max tokens</span><span id="maxTokensValue">4096</span>
+                </div>
+                <input type="range" id="maxTokensSlider"
+                       min="64" max="10240" step="64" value="4096" />
+              </div>
+              <span class="spacer"></span>
+              <button class="primary" id="sendButton">Send</button>
+            </div>
+          </div>
+        </div>
+
+        <aside class="inspector" id="inspector">
+          <div class="ins-title">This response</div>
+          <div class="kv" id="respMetrics">
+            <div><span>TTFT</span><b class="mono">—</b></div>
+            <div><span>tokens</span><b class="mono">—</b></div>
+            <div><span>tok/s</span><b class="mono">—</b></div>
+            <div><span>total</span><b class="mono">—</b></div>
+          </div>
+          <div class="ins-spark" id="responseSpark" aria-label="Recent response throughput" hidden></div>
+          <div class="badge grounded-badge" id="groundedBadge" hidden></div>
+
+          <div class="ins-title">Session</div>
+          <div class="kv" id="sessionMetrics">
+            <div><span>requests</span><b class="mono">—</b></div>
+            <div><span>tokens</span><b class="mono">—</b></div>
+            <div><span>memory</span><b class="mono">—</b></div>
+            <div><span>peak</span><b class="mono">—</b></div>
+          </div>
+          <div class="memory-bar"><div class="memory-fill" id="memoryFill"></div></div>
+
+          <div id="cacheBlock" hidden>
+            <div class="ins-title">Prefix cache</div>
+            <div class="kv" id="cacheMetrics" title="Store-chat prompt prefix reuse since server start">
+              <div><span>hits</span><b class="mono">—</b></div>
+              <div><span>misses</span><b class="mono">—</b></div>
+              <div><span>reused</span><b class="mono">—</b></div>
+            </div>
+            <div class="badge" id="cacheBadge" hidden></div>
+          </div>
+        </aside>
+      </div>
+    </section>
+
+    <!-- PLAYGROUND -->
+    <section class="view" id="view-playground" hidden>
+      <header class="view-head">
+        <h1>Playground</h1>
+        <p>One prompt, several configurations, compared side by side.</p>
+      </header>
+      <div class="playground-prompt">
+        <textarea id="pgPrompt" rows="2"
+          placeholder="Name a colour and say why it is pleasant."></textarea>
+        <button class="primary" id="pgRunAll">Run all</button>
+      </div>
+      <div class="cards" id="pgCards"></div>
+    </section>
+
+    <!-- BENCHMARKS -->
+    <section class="view" id="view-benchmarks" hidden>
+      <header class="view-head">
+        <h1>Benchmarks</h1>
+        <p>What this machine did, measured.</p>
+      </header>
+      <div class="kpis" id="benchKpis"></div>
+      <div class="panel" id="benchTrend" hidden>
+        <h2>Trend</h2>
+        <div id="trendChart" class="chart chart-trend"></div>
+        <div class="muted small mono" id="trendNote"></div>
+      </div>
+      <div class="panel" id="benchDetail" hidden></div>
+      <div class="table-wrap">
+        <table class="data" id="benchTable">
+          <thead><tr>
+            <th>name</th><th>created</th><th>model</th>
+            <th class="r">metric</th><th class="r">value</th>
+          </tr></thead>
+          <tbody></tbody>
+        </table>
+      </div>
+      <div class="empty-inline" id="benchEmpty" hidden>
+        No benchmarks recorded. Run <code>python -m studio bench</code>,
+        then reload.
+      </div>
+    </section>
+
+    <!-- SYSTEM -->
+    <section class="view" id="view-system" hidden>
+      <header class="view-head">
+        <h1>System</h1>
+        <p>The machine, honestly.</p>
+      </header>
+      <div class="health-strip" id="healthStrip">checking…</div>
+      <div class="panels">
+        <div class="panel">
+          <h2>Model</h2>
+          <div class="kv wide" id="specMetrics"></div>
+        </div>
+        <div class="panel">
+          <h2>Runtime</h2>
+          <div class="kv wide" id="runtimeMetrics"></div>
+          <div class="memory-bar"><div class="memory-fill" id="memoryFill2"></div></div>
+        </div>
+      </div>
+      <div class="panel">
+        <h2>Capacity</h2>
+        <p class="muted small">
+          Ceilings, not targets. Half of each is what you can actually run.
+        </p>
+        <table class="data" id="capacityTable">
+          <thead><tr>
+            <th>context</th><th class="r">cache / request</th>
+            <th class="r">concurrent</th>
+          </tr></thead>
+          <tbody></tbody>
+        </table>
+        <div id="capacityChart" class="chart chart-capacity" hidden></div>
+      </div>
+      <div class="panel">
+        <h2>Lifecycle</h2>
+        <div class="actions">
+          <button class="primary" id="loadButton">Load model</button>
+          <button class="ghost" id="unloadButton">Unload</button>
+          <span class="muted small" id="lifecycleNote"></span>
+        </div>
+      </div>
+    </section>
+
+    <!-- LOGS -->
+    <section class="view" id="view-logs" hidden>
+      <header class="view-head">
+        <h1>Logs</h1>
+        <p>What the interface and server have been saying.</p>
+      </header>
+      <div class="log-controls">
+        <div class="segmented" id="logSource">
+          <button data-source="all" class="active">all</button>
+          <button data-source="ui">ui</button>
+          <button data-source="server">server</button>
+        </div>
+        <div class="segmented" id="logFilter">
+          <button data-level="debug" class="active">debug</button>
+          <button data-level="info">info</button>
+          <button data-level="warn">warn</button>
+          <button data-level="error">error</button>
+        </div>
+        <input class="log-search" id="logSearch" placeholder="filter events…" />
+        <span class="muted small mono" id="logCount"></span>
+        <span class="spacer"></span>
+        <button class="ghost" id="logRefresh">refresh</button>
+        <button class="ghost" id="logClear">clear ui</button>
+      </div>
+      <div class="log-list" id="logList"></div>
+    </section>
+
+  </main>
+</div>
+<dialog class="product-dialog" id="productDialog" aria-label="Product details">
+  <button class="product-dialog-close" type="button" aria-label="Close product details">×</button>
+  <div class="product-dialog-body" id="productDialogBody"></div>
+</dialog>
+<script src="/static/vendor/anime.min.js"></script>
+<script src="/static/vendor/echarts.min.js"></script>
+<script src="/static/app.js?v=71"></script>
+</body>
+</html>

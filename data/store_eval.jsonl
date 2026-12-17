@@ -1,0 +1,18 @@
+{"id": "ord-1", "prompt": "Status of order ORD-40009?", "grounded": true, "expect_tool": "get_order", "expect_substrings": ["cancelled"]}
+{"id": "ord-2", "prompt": "Tell me about ORD-40800", "grounded": true, "expect_tool": "get_order", "expect_substrings": ["ORD-40800"]}
+{"id": "list-1", "prompt": "My customer id is 3 — list my orders.", "grounded": true, "expect_tool": "list_orders", "expect_substrings": ["ORD-"]}
+{"id": "cust-1", "prompt": "Who is customer 3?", "grounded": true, "expect_tool": "get_customer", "expect_substrings": ["customer id 3"]}
+{"id": "sku-1", "prompt": "Price of BEA-ESS-ESS-001.", "grounded": true, "expect_tool": "get_product", "expect_substrings": ["BEA-ESS-ESS-001"]}
+{"id": "phone-1", "prompt": "Android phones under $2000 in stock?", "grounded": true, "expect_tool": "search_products", "expect_substrings": ["SMA-"]}
+{"id": "phone-2", "prompt": "Any iPhones below $1500?", "grounded": true, "expect_tool": "search_products", "expect_substrings": ["iPhone"]}
+{"id": "lap-1", "prompt": "Laptops under $2000.", "grounded": true, "expect_tool": "search_products", "expect_substrings": ["LAP-"]}
+{"id": "ref-1", "prompt": "How many refunds in the last 30 days?", "grounded": true, "expect_tool": "list_refunds", "expect_substrings": ["count:"]}
+{"id": "ref-2", "prompt": "Refunds for customer id 3", "grounded": true, "expect_tool": "list_refunds", "expect_substrings": ["customer_id: 3"]}
+{"id": "neg-1", "prompt": "Write a haiku about compilers.", "grounded": true, "expect_tool": null, "expect_substrings": []}
+{"id": "neg-2", "prompt": "What is your return policy?", "grounded": true, "expect_tool": null, "expect_substrings": []}
+{"id": "nl-1", "prompt": "What men's tshirts do you have?", "grounded": true, "expect_tool": "search_products", "expect_substrings": ["Gigabyte Aorus Men Tshirt"]}
+{"id": "nl-2", "prompt": "I need shirts", "grounded": true, "expect_tool": "search_products", "expect_substrings": ["Man Short Sleeve Shirt"]}
+{"id": "nl-3", "prompt": "What products do you have in clothing?", "grounded": true, "expect_tool": "search_products", "expect_substrings": ["fashion"]}
+{"id": "nl-4", "prompt": "Do you have jeans?", "grounded": true, "expect_tool": "search_products", "expect_substrings": ["Milton Eco Pro"]}
+{"id": "nl-5", "prompt": "What do you have for men?", "grounded": true, "expect_tool": "search_products", "expect_substrings": ["Man Short Sleeve Shirt"]}
+{"id": "nl-6", "prompt": "Show me men's clothing.", "grounded": true, "expect_tool": "search_products", "expect_substrings": ["Man Short Sleeve Shirt"]}

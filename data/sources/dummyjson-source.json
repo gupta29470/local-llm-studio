@@ -1,0 +1,9 @@
+{
+  "source": "https://dummyjson.com/products?limit=0",
+  "categories_source": "https://dummyjson.com/products/categories",
+  "fetched_at_utc": "20261216T195642Z",
+  "products_total": 194,
+  "products_in_snapshot": 194,
+  "categories_in_snapshot": 24,
+  "note": "Snapshot stores every field returned by the products API."
+}

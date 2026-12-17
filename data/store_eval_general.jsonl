@@ -1,0 +1,3 @@
+{"id":"off-1","prompt":"What is your return policy?","grounded":false,"expect_tool":null}
+{"id":"off-2","prompt":"My customer id is 3 — list my orders.","grounded":false,"expect_tool":null}
+{"id":"off-3","prompt":"Write a haiku about compilers.","grounded":false,"expect_tool":null}

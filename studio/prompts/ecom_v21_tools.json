@@ -1,0 +1,152 @@
+[
+  {
+    "type": "function",
+    "function": {
+      "name": "search_products",
+      "description": "Search the product catalogue by optional free-text query, top-level or DummyJSON category, platform/OS, maximum price, and stock availability. Results are relevance-ranked for a text query; otherwise they are ordered by price ascending. Matching is across all sub-categories of the requested category. Queries and category names may be phrased naturally (for example 'men's t-shirts', 'tshirts', 'clothing'): punctuation, case, common plurals and everyday category aliases are normalised.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "query": {
+            "type": "string",
+            "description": "Optional short product-term search over name, brand, SKU, description, and tags. Use a product noun or name ('mascara', 'tshirt', 'wireless headphones', 'Essence'), not the whole user sentence. Punctuation, case and common plurals are normalised; 'men's t-shirts' becomes the terms man + tshirt."
+          },
+          "category": {
+            "type": "string",
+            "description": "Broad category slug: beauty, fashion, footwear, mobiles, laptops, electronics, audio, gaming, appliances, sports_outdoors, furniture, home_kitchen, grocery, automotive, health, baby, toys_games, books_media, office, pet_supplies, garden, luggage, tools, or jewelry. Also accepts everyday aliases such as clothing/clothes/apparel for fashion, mens clothing for mens-shirts, or phones for mobiles. Original DummyJSON slugs are accepted too, for example smartphones, tablets, mens-shirts, mens-watches, kitchen-accessories, or womens-jewellery. For 'what do you have in clothing?', call this tool with category 'fashion' and no query."
+          },
+          "os": {
+            "type": "string",
+            "description": "Platform/OS filter. Known catalogue values: android, ios, windows, macos, chromeos."
+          },
+          "max_price": {
+            "type": "number",
+            "description": "Maximum price in USD; only products at or below this price are returned."
+          },
+          "in_stock": {
+            "type": "boolean",
+            "description": "true returns only products with stock > 0; false returns only out-of-stock products. Omit to include both."
+          },
+          "limit": {
+            "type": "integer",
+            "description": "Maximum number of products to return (default 5, at least 1). Use a large value when you need every match, for example to count them."
+          }
+        },
+        "required": []
+      }
+    }
+  },
+  {
+    "type": "function",
+    "function": {
+      "name": "get_product",
+      "description": "Look up one product by SKU. Returns the full product record, including description, brand, price, discountPercentage, stock, availabilityStatus, rating, tags, dimensions, warrantyInformation, shippingInformation, returnPolicy, minimumOrderQuantity, reviews, meta, thumbnail, images, plus name, category, and normalized attributes. Returns an empty object if no product matches.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "sku": {
+            "type": "string",
+            "description": "Product SKU, case-insensitive, for example BEA-ESS-ESS-001."
+          }
+        },
+        "required": [
+          "sku"
+        ]
+      }
+    }
+  },
+  {
+    "type": "function",
+    "function": {
+      "name": "get_order",
+      "description": "Look up one order by its ORD-##### reference. Returns order status and totals, the customer, line items, payment, and shipment details when available. Refund records are not included; use list_refunds to check those. Returns an empty object if no order matches.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "order_ref": {
+            "type": "string",
+            "description": "Order reference in ORD-##### format, case-insensitive."
+          }
+        },
+        "required": [
+          "order_ref"
+        ]
+      }
+    }
+  },
+  {
+    "type": "function",
+    "function": {
+      "name": "list_orders",
+      "description": "List a customer's orders newest first, optionally filtered by exact order status. Returns the customer and the matching orders with reference, status, total, placed date, and delivered date. If the customer is not found, the customer field is absent and orders is an empty list.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "customer_id": {
+            "type": "integer",
+            "description": "Customer ID."
+          },
+          "status": {
+            "type": "string",
+            "description": "Optional exact status filter: delivered, shipped, processing, cancelled, or returned."
+          },
+          "limit": {
+            "type": "integer",
+            "description": "Maximum number of orders to return (default 20, newest first, at least 1)."
+          }
+        },
+        "required": [
+          "customer_id"
+        ]
+      }
+    }
+  },
+  {
+    "type": "function",
+    "function": {
+      "name": "get_customer",
+      "description": "Look up a customer profile by ID. Returns name, email, city, loyalty tier, member-since date, order count, and lifetime spend. Returns an empty object if no customer matches.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "customer_id": {
+            "type": "integer",
+            "description": "Customer ID."
+          }
+        },
+        "required": [
+          "customer_id"
+        ]
+      }
+    }
+  },
+  {
+    "type": "function",
+    "function": {
+      "name": "list_refunds",
+      "description": "List refunds joined to their orders, most recently requested first. Returns order reference, amount, reason, status, request date, resolution date when available, customer ID, and original order total. Status values are pending, approved, and rejected. Optionally filter by customer, request date, and minimum amount; status is not a filter, so filter returned rows if needed. Returns an empty list if no refunds match.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "customer_id": {
+            "type": "integer",
+            "description": "Optional customer ID."
+          },
+          "since": {
+            "type": "string",
+            "description": "Optional ISO 8601 timestamp; only refunds requested at or after this time are returned, for example 2026-10-01T00:00:00."
+          },
+          "min_amount": {
+            "type": "number",
+            "description": "Optional minimum refund amount in USD."
+          },
+          "limit": {
+            "type": "integer",
+            "description": "Maximum number of refunds to return (default 50, newest first, at least 1)."
+          }
+        },
+        "required": []
+      }
+    }
+  }
+]

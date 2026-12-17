@@ -1,0 +1,10 @@
+# Colab GPU dependencies for colab/finetune_ecom_lora_v21.ipynb.
+# Colab already provides torch; do not reinstall it.
+transformers>=5.23.0
+peft>=0.22.0
+bitsandbytes
+accelerate>=1.16.0
+datasets
+safetensors
+huggingface_hub
+liger-kernel

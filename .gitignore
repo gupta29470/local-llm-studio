@@ -1,0 +1,39 @@
+# Python / local environment
+.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.ipynb_checkpoints/
+.env
+.env.*
+!.env.example
+.DS_Store
+
+# Local model weights and adapters (too large for Git)
+models/*
+!models/README.md
+*.safetensors
+*.gguf
+
+# Large or generated training artefacts
+data/backups/
+data/raw/
+data/datasets/
+data/ecom_sft.jsonl
+data/grounded_sft.jsonl
+
+# Runtime output
+logs/
+reports/
+*.log
+
+# Local agent tooling
+.deepseek/
+.codewalk/
+
+# Earlier learning material and design mockups kept local only
+teach/
+learning_studio/
+stitch_local_llm_studio_interface/
+docs/color_palette_prompt.md
+docs/stitch_prompt.md
