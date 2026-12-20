@@ -12,7 +12,7 @@ Two modes share one interface:
 
 ## Demo
 
-**YouTube walkthrough:** _add your demo link here_
+**YouTube walkthrough:** [Watch here](https://youtu.be/tyoU6eLFwsM)
 
 <!--
 After recording, replace the line above with something like:
