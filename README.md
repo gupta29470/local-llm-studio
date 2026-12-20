@@ -19,19 +19,6 @@ After recording, replace the line above with something like:
 [![Watch the Local LLM Studio demo](docs/screenshots/demo-thumbnail.png)](https://youtu.be/YOUR_VIDEO_ID)
 -->
 
-## Screenshots
-
-Add images to [`docs/screenshots/`](docs/screenshots/README.md), then replace
-these placeholders.
-
-| Chat with product cards | Product detail |
-|:---:|:---:|
-| _Add `docs/screenshots/chat.png`_ | _Add `docs/screenshots/product-detail.png`_ |
-
-| Benchmarks | System |
-|:---:|:---:|
-| _Add `docs/screenshots/benchmarks.png`_ | _Add `docs/screenshots/system.png`_ |
-
 ## Highlights
 
 - **Two distinct chat modes** in one shell: general chat and grounded store chat.
