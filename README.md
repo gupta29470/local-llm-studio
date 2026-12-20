@@ -92,10 +92,22 @@ Useful flags:
 python -m studio serve --port 8001
 python -m studio serve --lazy        # load the finetuned model on first use
 python -m studio serve --no-adapter  # Base general chat only
+python -m studio serve --base-tools  # eval only: give Base the store agent too
 ```
 
 `--lazy` defers the second model until it is first needed, saving roughly
-4.2 GB at startup.
+4.2 GB at startup. `--base-tools` is an evaluation-only switch: it gives the
+Base variant the same system prompt and store tools as Finetuned for a fair
+adapter comparison. Without it, Base · general stays tool-free.
+
+The server admits at most 5 active generation requests at once and queues up to
+10 more; excess requests get `429` instead of piling up in unified memory.
+Because MLX is single-writer on this machine, the forward passes themselves are
+serialized by a process-wide model lock. The per-request token budget is
+131072 / 5 = 26214 tokens (prompt plus max output); the tool loop caps its
+compacted prompt at that budget minus one generation step. Override the defaults
+with `STUDIO_MAX_CONCURRENCY`, `STUDIO_REQUEST_QUEUE_LIMIT`,
+`STUDIO_REQUEST_QUEUE_TIMEOUT`, and `STUDIO_MAX_REQUEST_TOKENS`.
 
 ## What is in the store database?
 

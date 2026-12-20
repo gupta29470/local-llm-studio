@@ -3,7 +3,7 @@
     "type": "function",
     "function": {
       "name": "search_products",
-      "description": "Search the product catalogue by optional free-text query, top-level or DummyJSON category, platform/OS, maximum price, and stock availability. Results are relevance-ranked for a text query; otherwise they are ordered by price ascending. Matching is across all sub-categories of the requested category. Queries and category names may be phrased naturally (for example 'men's t-shirts', 'tshirts', 'clothing'): punctuation, case, common plurals and everyday category aliases are normalised.",
+      "description": "Search the product catalogue by optional free-text query, top-level or DummyJSON category, platform/OS, maximum price, minimum rating, stock availability and stock floor. Results are relevance-ranked for a text query unless sort_by is given; otherwise they are ordered by price ascending. Matching is across all sub-categories of the requested category. Queries and category names may be phrased naturally (for example 'men's t-shirts', 'tshirts', 'clothing'): punctuation, case, common plurals and everyday category aliases are normalised. Returns an object with products, total_matches, returned and truncated. If truncated is true, increase limit or narrow the filters before listing every match or saying none exist.",
       "parameters": {
         "type": "object",
         "properties": {
@@ -29,7 +29,34 @@
           },
           "limit": {
             "type": "integer",
-            "description": "Maximum number of products to return (default 5, at least 1). Use a large value when you need every match, for example to count them."
+            "description": "Maximum number of products to return (default 20, at least 1). The response reports total_matches, returned and truncated. Use a large value when you need every match, for example to count them."
+          },
+          "sort_by": {
+            "type": "string",
+            "enum": [
+              "price",
+              "rating"
+            ],
+            "description": "Optional server-side ordering: 'price' or 'rating'. Price defaults ascending; rating defaults descending."
+          },
+          "sort_order": {
+            "type": "string",
+            "enum": [
+              "asc",
+              "desc"
+            ],
+            "description": "Optional order for sort_by."
+          },
+          "min_rating": {
+            "type": "number",
+            "minimum": 0,
+            "maximum": 5,
+            "description": "Only products with rating at least this value."
+          },
+          "min_stock": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Only products with stock at least this value."
           }
         },
         "required": []
@@ -40,7 +67,7 @@
     "type": "function",
     "function": {
       "name": "get_product",
-      "description": "Look up one product by SKU. Returns the full product record, including description, brand, price, discountPercentage, stock, availabilityStatus, rating, tags, dimensions, warrantyInformation, shippingInformation, returnPolicy, minimumOrderQuantity, reviews, meta, thumbnail, images, plus name, category, and normalized attributes. Returns an empty object if no product matches.",
+      "description": "Look up one product by SKU. Use this after a search shortlist for warranty, return policy, discount, dimensions, minimum order quantity, or the full record. Returns its name, brand, price, stock, rating, category and attributes. Returns an empty object if no product matches.",
       "parameters": {
         "type": "object",
         "properties": {

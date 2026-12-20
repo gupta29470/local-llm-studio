@@ -333,40 +333,55 @@ def search_products(
     os: str | None = None,
     max_price: float | None = None,
     in_stock: bool | None = None,
-    limit: int = 5,
+    limit: int = 20,
+    sort_by: str | None = None,
+    sort_order: str | None = None,
+    min_rating: float | None = None,
+    min_stock: int | None = None,
     db_path: str | Path | None = None,
-) -> list[dict]:
+) -> dict:
     # Parameterised catalogue search. Category may be a top-level slug, a
     # DummyJSON category slug, or ordinary-language phrasing such as
     # "clothing" / "men's tshirts". Text matching is token-based rather than
     # one literal LIKE pattern, so punctuation and plurals do not break it.
     if limit < 1:
         raise ValueError("limit must be >= 1")
+    sort_key = (sort_by or "").strip().lower() or None
+    if sort_key not in (None, "price", "rating"):
+        raise ValueError("sort_by must be 'price' or 'rating'")
+    order = (sort_order or "").strip().lower() or None
+    if order not in (None, "asc", "desc"):
+        raise ValueError("sort_order must be 'asc' or 'desc'")
+    if order is None and sort_key is not None:
+        order = "asc" if sort_key == "price" else "desc"
+    if min_rating is not None and not 0 <= float(min_rating) <= 5:
+        raise ValueError("min_rating must be between 0 and 5")
+    if min_stock is not None and int(min_stock) < 0:
+        raise ValueError("min_stock must be >= 0")
 
     clauses = ["c.parent_id IS NOT NULL"]
     params: list = []
 
     query_text: str | None = None
     if query is not None:
-        query_text = str(query).strip()
-        if not query_text:
-            raise ValueError("query must not be empty")
+        query_text = str(query).strip() or None
 
     if category is not None:
         raw_category = str(category).strip()
         if not raw_category:
-            raise ValueError("category must not be empty")
-        category = canonical_category(raw_category)
-        if category is None:
-            # Do not silently return zero just because the caller used an
-            # unknown category word; use it as search text instead.
-            query_text = f"{query_text} {raw_category}".strip() if query_text else raw_category
+            category = None
         else:
-            clauses.append(
-                "(c.slug = ? OR c.slug LIKE ? OR lower(coalesce("
-                "json_extract(p.data_json, '$.category'), '')) = ?)"
-            )
-            params.extend([category, f"{category}-%", category])
+            category = canonical_category(raw_category)
+            if category is None:
+                # Do not silently return zero just because the caller used an
+                # unknown category word; use it as search text instead.
+                query_text = f"{query_text} {raw_category}".strip() if query_text else raw_category
+            else:
+                clauses.append(
+                    "(c.slug = ? OR c.slug LIKE ? OR lower(coalesce("
+                    "json_extract(p.data_json, '$.category'), '')) = ?)"
+                )
+                params.extend([category, f"{category}-%", category])
 
     if max_price is not None:
         if max_price <= 0:
@@ -385,6 +400,13 @@ def search_products(
             raise ValueError("os must not be empty")
         clauses.append("json_extract(p.attributes, '$.os') = ?")
         params.append(os)
+
+    if min_rating is not None:
+        clauses.append("p.rating >= ?")
+        params.append(float(min_rating))
+    if min_stock is not None:
+        clauses.append("p.stock >= ?")
+        params.append(int(min_stock))
 
     where = " AND ".join(clauses)
     sql = (
@@ -417,13 +439,32 @@ def search_products(
         else:
             rows = sorted(rows, key=lambda row: (row["price"], row["name"] or ""))
 
+        total_matches = len(rows)
+        if sort_key == "price":
+            rows = sorted(
+                rows,
+                key=lambda row: (row["price"], row["name"] or ""),
+                reverse=(order == "desc"),
+            )
+        elif sort_key == "rating":
+            rows = sorted(
+                rows,
+                key=lambda row: (row["rating"], row["name"] or ""),
+                reverse=(order == "desc"),
+            )
+
         results = []
         for row in rows[:int(limit)]:
             item = _product_row(row)
             for internal in ("_description", "_tags", "_raw_category"):
                 item.pop(internal, None)
             results.append(item)
-        return results
+        return {
+            "products": results,
+            "total_matches": total_matches,
+            "returned": len(results),
+            "truncated": total_matches > len(results),
+        }
     finally:
         conn.close()
 
@@ -671,15 +712,27 @@ def format_context(tool: str, payload) -> str:
         query_label = ""
         if isinstance(payload, dict):
             query_label = payload.get("query_label") or ""
-            rows = payload.get("rows") or []
+            rows = payload.get("products")
+            if rows is None:
+                rows = payload.get("rows") or []
+            total_matches = payload.get("total_matches", len(rows))
+            returned = payload.get("returned", len(rows))
         else:
             rows = payload
+            total_matches = len(rows)
+            returned = len(rows)
         if not rows:
-            return "[store.search_products]\n(no matching products)\n"
+            return (
+                "[store.search_products]\n"
+                f"(no matching products; total_matches={total_matches})\n"
+            )
         lines = ["[store.search_products]"]
         if query_label:
             lines.append(f"query: {query_label}")
-        lines.extend([f"{len(rows)} product(s):", ""])
+        lines.extend([
+            f"showing {returned} of {total_matches} matching product(s):",
+            "",
+        ])
         for row in rows:
             attrs = row.get("attributes") or {}
             os_note = f", {attrs['os']}" if attrs.get("os") else ""

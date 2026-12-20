@@ -565,10 +565,13 @@ def cmd_serve(args) -> int:
         print(f"adapter found: {Path(args.adapter).name} (base + finetuned)")
     else:
         print("adapter: none installed — base model only")
+    if args.base_tools:
+        print("base tools: enabled for this run "
+              "(evaluation-only; Base uses the store agent)")
     print(f"loading {studio.selected} ...")
     studio.load()
 
-    app = build_app(studio, args.adapter)
+    app = build_app(studio, args.adapter, base_tools=args.base_tools)
 
     # Load the fine-tuned variant now, not on the first click. It costs another
     # 4.2 GB but removing the 8-second pause mid-conversation is worth it.
@@ -736,6 +739,9 @@ def build_parser() -> argparse.ArgumentParser:
     serve.add_argument("--lazy", action="store_true",
                        help="load the finetuned variant on first use instead "
                             "of at startup (saves 4.2 GB until used)")
+    serve.add_argument("--base-tools", action="store_true",
+                       help="evaluation only: give the Base variant the same "
+                            "store tools and system prompt as Finetuned")
     serve.set_defaults(func=cmd_serve)
 
     return parser

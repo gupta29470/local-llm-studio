@@ -35,7 +35,10 @@ TOOL_FUNCTIONS = {
 }
 
 ALLOWED_ARGS = {
-    "search_products": {"query", "category", "os", "max_price", "in_stock", "limit"},
+    "search_products": {
+        "query", "category", "os", "max_price", "in_stock", "limit",
+        "sort_by", "sort_order", "min_rating", "min_stock",
+    },
     "get_product": {"sku"},
     "get_order": {"order_ref"},
     "list_orders": {"customer_id", "status", "limit"},
@@ -142,14 +145,58 @@ def repair_tool_call_syntax(text: str) -> str:
     )
 
 
+_GEMMA_QUOTED_RE = re.compile(
+    r'<\|"\|>.*?<\|"\|>|"(?:[^"\\]|\\.)*"', re.DOTALL
+)
+_BARE_TOOL_VALUE_RE = re.compile(
+    r"(?P<prefix>:\s*)(?P<value>[A-Za-z_][A-Za-z0-9_'.,/+-]*(?:\s+[A-Za-z0-9_'.,/+-]+)*)(?=\s*[,}])"
+)
+
+
+def _quote_bare_tool_values(text: str) -> str:
+    """Quote Gemma-style bare values such as ``{category:laptops}``.
+
+    The upstream Gemma parser quotes bare keys and understands ``<|"|>``
+    strings, but plain unquoted string values reach json.loads as raw tokens.
+    A repaired argument object is only a syntax fix: no value is changed.
+    """
+    protected: list[str] = []
+
+    def protect(match: re.Match[str]) -> str:
+        protected.append(match.group(0))
+        return f"\x00{len(protected) - 1}\x00"
+
+    text = _GEMMA_QUOTED_RE.sub(protect, text)
+
+    def quote(match: re.Match[str]) -> str:
+        value = match.group("value").strip()
+        if value in ("true", "false", "null"):
+            return match.group(0)
+        return match.group("prefix") + json.dumps(value)
+
+    blocks = re.sub(
+        r"(<\|tool_call\>)(.*?)(<tool_call\|>)",
+        lambda block: block.group(1)
+        + _BARE_TOOL_VALUE_RE.sub(quote, block.group(2))
+        + block.group(3),
+        text,
+        flags=re.DOTALL,
+    )
+    for index, value in enumerate(protected):
+        blocks = blocks.replace(f"\x00{index}\x00", value)
+    return blocks
+
+
 def parse_tool_calls(text: str, *, repair_syntax: bool = True) -> list[dict]:
     """Parse Gemma tool calls, with a fallback for repaired call envelopes."""
     from mlx_lm.tool_parsers.gemma4 import parse_tool_call
 
     starts = text.count("<|tool_call>")
+    parse_error: Exception | None = None
     try:
         calls = normalize_parsed_calls(parse_tool_call(text))
-    except Exception:
+    except Exception as exc:
+        parse_error = exc
         calls = None
 
     if calls is not None and len(calls) == starts:
@@ -168,8 +215,24 @@ def parse_tool_calls(text: str, *, repair_syntax: bool = True) -> list[dict]:
                 if calls is None or len(repaired_calls) > len(calls):
                     return repaired_calls
 
+    # Gemma sometimes leaves bare string values unquoted:
+    # call:search_products{category:laptops,in_stock:true,max_price:1300}
+    # The upstream parser quotes bare keys but not bare values, so this is a
+    # syntax repair only. Try it after the existing envelope repair.
+    quoted = _quote_bare_tool_values(repair_syntax and repaired or text)
+    if quoted != text:
+        try:
+            quoted_calls = normalize_parsed_calls(parse_tool_call(quoted))
+        except Exception:
+            quoted_calls = None
+        if quoted_calls is not None and (
+            calls is None or len(quoted_calls) > len(calls)
+        ):
+            return quoted_calls
+
     if calls is None:
-        raise ValueError("No function provided.")
+        detail = f": {parse_error}" if parse_error else ""
+        raise ValueError("No function provided." + detail) from parse_error
     return calls
 
 

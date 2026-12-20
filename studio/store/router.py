@@ -23,7 +23,11 @@ SKU_RE = re.compile(
     r"\b((?:[A-Z]{2,5}(?:-[A-Z0-9]{1,12}){1,4}-\d{1,4}|[A-Z]{3}-\d{4}))\b"
 )
 PRICE_RE = re.compile(
-    r"(?:under|below|less than)\s*\$?\s*(\d+(?:\.\d+)?)",
+    r"(?:under|below|less than)\s*\$?\s*(\d[\d,]*(?:\.\d+)?)",
+    re.IGNORECASE,
+)
+RATING_FLOOR_RE = re.compile(
+    r"rating\s+(?:of\s+)?(?:at least|>=?|over|above)\s*(\d(?:\.\d+)?)",
     re.IGNORECASE,
 )
 
@@ -172,7 +176,41 @@ def _search_query_label(arguments: dict) -> str:
         parts.append(f"max ${arguments['max_price']}")
     if arguments.get("in_stock"):
         parts.append("in stock")
+    if arguments.get("min_rating") is not None:
+        parts.append(f"rating >= {arguments['min_rating']}")
+    if arguments.get("min_stock") is not None:
+        parts.append(f"stock >= {arguments['min_stock']}")
+    if arguments.get("sort_by"):
+        parts.append(
+            f"sorted by {arguments['sort_by']} "
+            f"{arguments.get('sort_order') or ('asc' if arguments['sort_by'] == 'price' else 'desc')}"
+        )
     return ", ".join(parts) if parts else "catalogue search"
+
+
+
+def _apply_search_ranking(arguments: dict, text: str) -> dict:
+    """Add the server-side sort/floor hints for explicit ranking language."""
+    lower = text.lower()
+    floor = RATING_FLOOR_RE.search(text)
+    if floor:
+        arguments["min_rating"] = float(floor.group(1))
+    if re.search(r"\b(?:highest[- ]?rated|best[- ]?rated|top[- ]?rated|highest rating)\b", lower):
+        arguments["sort_by"] = "rating"
+        arguments["sort_order"] = "desc"
+    elif re.search(r"\b(?:lowest[- ]?rated|worst[- ]?rated|lowest rating)\b", lower):
+        arguments["sort_by"] = "rating"
+        arguments["sort_order"] = "asc"
+    elif re.search(r"\b(?:most expensive|highest price|priciest)\b", lower):
+        arguments["sort_by"] = "price"
+        arguments["sort_order"] = "desc"
+    elif re.search(r"\b(?:cheapest|lowest price|least expensive)\b", lower):
+        arguments["sort_by"] = "price"
+        arguments["sort_order"] = "asc"
+    if arguments.get("sort_by") or arguments.get("min_rating") is not None:
+        arguments["limit"] = max(int(arguments.get("limit", 20)), 50)
+    return arguments
+
 
 def route_message_regex(message: str) -> Route | None:
     text = message.strip()
@@ -201,11 +239,10 @@ def route_message_regex(message: str) -> Route | None:
         return Route("get_customer", {"customer_id": customer_id})
 
     if REFUND_RE.search(text):
-        days = 30
         day_match = DAYS_RE.search(text)
+        arguments: dict = {}
         if day_match:
-            days = max(1, int(day_match.group(1)))
-        arguments: dict = {"days": days}
+            arguments["days"] = max(1, int(day_match.group(1)))
         if customer_id is not None:
             arguments["customer_id"] = customer_id
         return Route("list_refunds", arguments)
@@ -223,8 +260,8 @@ def route_message_regex(message: str) -> Route | None:
             arguments["os"] = "ios"
         price_match = PRICE_RE.search(text)
         if price_match:
-            arguments["max_price"] = float(price_match.group(1))
-        return Route("search_products", arguments)
+            arguments["max_price"] = float(price_match.group(1).replace(",", ""))
+        return Route("search_products", _apply_search_ranking(arguments, text))
 
     if any(hint in lower for hint in LAPTOP_HINTS):
         arguments = {
@@ -234,12 +271,15 @@ def route_message_regex(message: str) -> Route | None:
         }
         price_match = PRICE_RE.search(text)
         if price_match:
-            arguments["max_price"] = float(price_match.group(1))
-        return Route("search_products", arguments)
+            arguments["max_price"] = float(price_match.group(1).replace(",", ""))
+        return Route("search_products", _apply_search_ranking(arguments, text))
 
     catalog_route = _catalog_fallback_route(text)
     if catalog_route is not None:
-        return catalog_route
+        return Route(
+            catalog_route.tool,
+            _apply_search_ranking(dict(catalog_route.arguments), text),
+        )
 
     return None
 
@@ -303,21 +343,34 @@ def execute_route(
         return format_context("list_orders", payload)
 
     if planned.tool == "list_refunds":
-        days = planned.arguments.get("days", 30)
-        since = _refund_since(days, db_path)
+        days = planned.arguments.get("days")
+        since = planned.arguments.get("since")
+        if since is None and days is not None:
+            since = _refund_since(int(days), db_path)
         customer_id = planned.arguments.get("customer_id")
+        min_amount = planned.arguments.get("min_amount")
+        limit = int(planned.arguments.get("limit", 250))
         rows = list_refunds(
             since=since,
             customer_id=customer_id,
-            limit=250,
+            min_amount=min_amount,
+            limit=limit,
             db_path=db_path,
         )
-        header_lines = [
-            "filter: refunds in the last "
-            f"{days} days (on or after {format_store_datetime(since)})",
-        ]
+        if since is not None:
+            filter_line = (
+                "filter: refunds on or after "
+                f"{format_store_datetime(since)}"
+            )
+            if days is not None:
+                filter_line += f" (last {days} days)"
+        else:
+            filter_line = "filter: all refunds"
+        header_lines = [filter_line]
         if customer_id is not None:
             header_lines.append(f"customer_id: {customer_id}")
+        if min_amount is not None:
+            header_lines.append(f"min_amount: {min_amount}")
         header_lines.append(f"count: {len(rows)}")
         return format_context(
             "list_refunds",
@@ -325,14 +378,9 @@ def execute_route(
         )
 
     if planned.tool == "search_products":
-        rows = search_products(**planned.arguments, db_path=db_path)
-        return format_context(
-            "search_products",
-            {
-                "rows": rows,
-                "query_label": _search_query_label(planned.arguments),
-            },
-        )
+        result = search_products(**planned.arguments, db_path=db_path)
+        result["query_label"] = _search_query_label(planned.arguments)
+        return format_context("search_products", result)
 
     raise ValueError(f"unknown tool {planned.tool!r}")
 
@@ -353,7 +401,7 @@ def _route_products(
         row = get_product(planned.arguments["sku"], db_path=db_path)
         return [row] if row else []
     if planned.tool == "search_products":
-        rows = search_products(**planned.arguments, db_path=db_path)
+        rows = search_products(**planned.arguments, db_path=db_path)["products"]
         return [
             get_product(row["sku"], db_path=db_path) or row
             for row in rows

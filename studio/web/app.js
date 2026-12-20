@@ -8,7 +8,10 @@ const AGENT_NAME = "Hannah";
 
 function assistantLabel(m) {
   const variant = m.variant || state.variant || "chat";
-  const mode = variant === "finetuned" ? "store" : "general";
+  const baseTools = state.health && state.health.variants
+    && state.health.variants.base_tools;
+  const mode = variant === "finetuned" || (variant === "base" && baseTools)
+    ? "store" : "general";
   return `${AGENT_NAME} · ${mode}`;
 }
 
@@ -18,6 +21,7 @@ const state = {
   maxTokens: 4096,
   loaded: false,
   model: null,
+  health: null,
   streaming: null,
   // Each variant keeps its own thread. Finetuned is the store chat; Base is
   // the general chat.
@@ -44,6 +48,18 @@ const state = {
 
 function useChatFor(variant) {
   state.messages = state.chats[variant];
+}
+
+// Finetuned is always store chat. Base is general chat unless the server was
+// started with the evaluation-only --base-tools switch.
+function isStoreMode() {
+  if (state.variant === "finetuned") return true;
+  return Boolean(
+    state.variant === "base"
+    && state.health
+    && state.health.variants
+    && state.health.variants.base_tools
+  );
 }
 
 async function clearChat() {
@@ -251,7 +267,7 @@ function updateInspector(stats) {
 
   const cache = stats.prefix_cache;
   const block = $("#cacheBlock");
-  const showCache = Boolean(cache) && state.variant === "finetuned";
+  const showCache = Boolean(cache) && isStoreMode();
   if (block) block.hidden = !showCache;
   const badge = $("#cacheBadge");
   if (badge) badge.hidden = true;
@@ -287,6 +303,9 @@ function updateVariantNote() {
   const health = state.health || {};
   const configured = health.variants && health.variants.adapter_configured;
   const loaded = health.variants && health.variants.finetuned;
+  const baseTools = Boolean(health.variants && health.variants.base_tools);
+  const base = $("#variantSwitch button[data-variant=base]");
+  if (base) base.textContent = baseTools ? "Base · store (eval)" : "Base · general";
 
   if (tuned) {
     tuned.disabled = !configured;
@@ -300,6 +319,8 @@ function updateVariantNote() {
     note.textContent = !configured
       ? "no adapter configured"
       : loaded ? "store chat · fine-tuned adapter" : "store chat · loads on first use";
+  } else if (baseTools) {
+    note.textContent = "store chat · base model + tools (eval only)";
   } else {
     note.textContent = "general chat · base model";
   }
@@ -1298,7 +1319,7 @@ async function sendMessage() {
   log("info", "chat.send", { variant: state.variant, chars: text.length,
                              max_tokens: state.maxTokens,
                              temperature: state.temperature });
-  const storeChat = state.variant === "finetuned";
+  const storeChat = isStoreMode();
   const toolMode = storeChat;
   const priorAgentMessages = toolMode
     ? agentHistory(state.messages)
@@ -2068,7 +2089,7 @@ async function renderSuggestions() {
   let items = BASE_SUGGESTIONS;
   let note = "general chat · base model · 4.5 B parameters, 4-bit, local inference.";
 
-  if (state.variant === "finetuned") {
+  if (isStoreMode()) {
     items = GROUNDED_SUGGESTIONS;
     note = `${AGENT_NAME} · store chat — fine-tuned tool calling`;
   }

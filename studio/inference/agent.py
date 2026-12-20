@@ -217,6 +217,7 @@ def _tool_fact_lines(
         return lines
 
     if name == "search_products":
+        meta = response if isinstance(response, dict) else {}
         items = (
             response
             if isinstance(response, list)
@@ -224,8 +225,6 @@ def _tool_fact_lines(
             if isinstance(response, dict)
             else []
         )
-        if not items:
-            return []
         label_parts = []
         if arguments.get("query"):
             label_parts.append(f'query "{arguments["query"]}"')
@@ -239,7 +238,19 @@ def _tool_fact_lines(
             )
         if arguments.get("in_stock"):
             label_parts.append("in stock")
+        if arguments.get("min_rating") is not None:
+            label_parts.append(f"rating >= {arguments['min_rating']}")
+        if arguments.get("min_stock") is not None:
+            label_parts.append(f"stock >= {arguments['min_stock']}")
+        if arguments.get("sort_by"):
+            label_parts.append(
+                f"sorted by {arguments['sort_by']} "
+                f"{arguments.get('sort_order') or ('asc' if arguments['sort_by'] == 'price' else 'desc')}"
+            )
         label = ", ".join(label_parts) or "catalogue"
+        if not items:
+            total = meta.get("total_matches", 0)
+            return [_clip_fact(f"Search results ({label}): 0 of {total} matches; no matching products.")]
         parts = []
         for item in items[:8]:
             parts.append(
@@ -252,9 +263,12 @@ def _tool_fact_lines(
                     else ""
                 )
             )
-        return [
-            _clip_fact(f"Search results ({label}): " + "; ".join(parts)),
-        ]
+        line = f"Search results ({label}): " + "; ".join(parts)
+        if meta:
+            shown = meta.get("returned", len(items))
+            total = meta.get("total_matches", len(items))
+            line += f" [showing {shown} of {total}; truncated={bool(meta.get('truncated'))}]"
+        return [_clip_fact(line)]
 
     if name == "get_customer" and isinstance(response, dict):
         customer = response.get("customer") or {}
@@ -465,7 +479,14 @@ def _prepare_history(messages: list[dict]) -> tuple[list[dict], str]:
     if not history or history[-1].get("role") != "user":
         raise ToolAgentError("tool conversation must end with a user message")
     turns = _split_turns(history)
-    pinned_facts = _extract_pinned_facts(turns[:-1]) if len(turns) > 1 else ""
+    # Only the most recent completed turn may pin facts. Earlier turns stay
+    # in the real transcript while the token budget allows; they must not be
+    # re-injected forever as "earlier conversation facts" after the topic or
+    # customer has changed.
+    prior_turns = turns[:-1]
+    pinned_facts = (
+        _extract_pinned_facts(prior_turns[-1:]) if prior_turns else ""
+    )
     history = _compact_prior_turns(history)
     return (
         [
@@ -616,6 +637,7 @@ def run_tool_turn(
     messages: list[dict],
     *,
     max_new_tokens: int = 1024,
+    prompt_token_limit: int | None = None,
     max_tool_groups: int = 4,
     repair_syntax: bool = True,
     router_fallback: bool = True,
@@ -635,6 +657,10 @@ def run_tool_turn(
     """
     if max_new_tokens < 1:
         raise ValueError("max_new_tokens must be >= 1")
+    if prompt_token_limit is None:
+        prompt_token_limit = MAX_TOOL_PROMPT_TOKENS
+    if prompt_token_limit < 1:
+        raise ValueError("prompt_token_limit must be >= 1")
 
     tokenizer = engine.tokenizer
     controls = tool_controls(tokenizer)
@@ -695,17 +721,17 @@ def run_tool_turn(
             conversation,
             tokenizer,
             add_generation_prompt=first_generation,
-            max_tokens=MAX_TOOL_PROMPT_TOKENS,
+            max_tokens=prompt_token_limit,
         )
         history_dropped += dropped
         if dropped:
             reuse_cache = None
             reuse_ids = []
         max_prompt_tokens = max(max_prompt_tokens, len(prompt_ids))
-        if len(prompt_ids) > MAX_TOOL_PROMPT_TOKENS:
+        if len(prompt_ids) > prompt_token_limit:
             raise ToolAgentError(
                 f"conversation needs {len(prompt_ids)} prompt tokens; "
-                f"the tool-mode limit is {MAX_TOOL_PROMPT_TOKENS}"
+                f"the tool-mode limit is {prompt_token_limit}"
             )
 
         prefill_started = time.perf_counter()

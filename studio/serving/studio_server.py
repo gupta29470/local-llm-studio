@@ -23,6 +23,8 @@ Studio facade. Keeping them separate keeps the lessons honest and the product fa
 from __future__ import annotations
 
 import json
+import os
+import threading
 import time
 from pathlib import Path
 from typing import Any
@@ -35,11 +37,157 @@ from pydantic import BaseModel, Field
 
 WEB_DIR = Path(__file__).resolve().parent.parent / "web"
 REPORT_DIR = Path(__file__).resolve().parents[2] / "reports"
-TOTAL_MEMORY = 36e9
+
+
+def _physical_memory_bytes() -> int:
+    try:
+        pages = os.sysconf("SC_PHYS_PAGES")
+        page_size = os.sysconf("SC_PAGE_SIZE")
+        if pages > 0 and page_size > 0:
+            return int(pages) * int(page_size)
+    except (AttributeError, OSError, ValueError):
+        pass
+    try:
+        import subprocess
+
+        value = subprocess.check_output(
+            ["sysctl", "-n", "hw.memsize"], text=True, timeout=2
+        ).strip()
+        if value.isdigit():
+            return int(value)
+    except Exception:
+        pass
+    return 36_000_000_000
+
+
+# Keep the same safety margin as the old 36 GB budget, but derive it from the
+# machine instead of hard-coding one host.
+TOTAL_MEMORY = int(_physical_memory_bytes() * 0.93)
 CACHE_BYTES_PER_TOKEN = 114_688   # lesson 39's measured value
-INPUT_TOKEN_LIMIT = 5_000
 OUTPUT_TOKEN_LIMIT = 10_240
+MAX_CONCURRENT_REQUESTS = max(
+    1, int(os.environ.get("STUDIO_MAX_CONCURRENCY", "5"))
+)
+MAX_REQUEST_TOKENS = max(
+    1024, int(os.environ.get("STUDIO_MAX_REQUEST_TOKENS", str(131072 // 5)))
+)
+REQUEST_QUEUE_LIMIT = max(
+    0, int(os.environ.get("STUDIO_REQUEST_QUEUE_LIMIT", "10"))
+)
+REQUEST_QUEUE_TIMEOUT = max(
+    1.0, float(os.environ.get("STUDIO_REQUEST_QUEUE_TIMEOUT", "30"))
+)
 DATA_FILE = Path(__file__).resolve().parents[2] / "data" / "ecom_sft.jsonl"
+
+
+def _agent_products(result: dict) -> list[dict]:
+    """Extract product records returned by agent tool calls.
+
+    ``search_products`` returns an object with a nested ``products`` array,
+    while ``get_product`` returns one record at the top level. Both must reach
+    the UI so it can render product cards and the product-detail dialog.
+    """
+    from studio.store.tools import get_product
+
+    products: dict[str, dict] = {}
+    for group in result.get("tool_groups", []):
+        for response in group.get("responses", []):
+            name = response.get("name")
+            if name not in ("get_product", "search_products"):
+                continue
+            data = response.get("response")
+            if name == "search_products" and isinstance(data, dict):
+                rows = data.get("products") or []
+            elif isinstance(data, list):
+                rows = data
+            elif isinstance(data, dict):
+                rows = [data]
+            else:
+                rows = []
+            for row in rows:
+                if not isinstance(row, dict):
+                    continue
+                sku = row.get("sku")
+                if not sku:
+                    continue
+                if sku in products:
+                    products[sku].update({
+                        key: value for key, value in row.items()
+                        if value not in (None, [], {})
+                    })
+                else:
+                    products[sku] = dict(row)
+    return [
+        get_product(sku) or product
+        for sku, product in products.items()
+    ]
+
+
+class _RequestGate:
+    """Process-wide admission control for the shared model.
+
+    A request holds a slot for its whole generation (or streamed response).
+    Waiting requests are bounded; beyond that the server answers 429 instead of
+    piling up work and exhausting unified memory.
+    """
+
+    def __init__(self, limit: int, queue_limit: int, timeout: float):
+        self.limit = limit
+        self.queue_limit = queue_limit
+        self.timeout = timeout
+        self._condition = threading.Condition()
+        self.active = 0
+        self.waiting = 0
+        self.rejected = 0
+
+    def acquire(self) -> bool:
+        deadline = time.monotonic() + self.timeout
+        with self._condition:
+            if self.active < self.limit:
+                self.active += 1
+                return True
+            if self.waiting >= self.queue_limit:
+                self.rejected += 1
+                return False
+            self.waiting += 1
+            try:
+                while self.active >= self.limit:
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0:
+                        self.rejected += 1
+                        return False
+                    self._condition.wait(remaining)
+                self.active += 1
+                return True
+            finally:
+                self.waiting -= 1
+
+    def release(self) -> None:
+        with self._condition:
+            if self.active > 0:
+                self.active -= 1
+            self._condition.notify()
+
+    def acquire_or_429(self) -> None:
+        if not self.acquire():
+            raise HTTPException(
+                status_code=429,
+                detail=(
+                    f"the model is busy ({self.limit} concurrent requests, "
+                    f"{self.queue_limit} queued); retry shortly"
+                ),
+            )
+
+    def snapshot(self) -> dict:
+        with self._condition:
+            return {
+                "limit": self.limit,
+                "active": self.active,
+                "waiting": self.waiting,
+                "rejected": self.rejected,
+                "queue_limit": self.queue_limit,
+                "timeout_seconds": self.timeout,
+            }
 
 
 class GenerateRequest(BaseModel):
@@ -133,14 +281,21 @@ def _planner_completion(engine, system: str, user: str) -> str:
 def _prompt_for_generate(
     request: GenerateRequest,
     engine=None,
+    *,
+    allow_base_tools: bool = False,
 ) -> tuple[str, dict]:
     from studio.store.persona import AGENT_NAME, GENERAL_PERSONA
     from studio.store.planner import plan_with_llm
     from studio.store.router import prepare_for_chat
 
-    # The variant owns the mode: Base is always general chat, even if an old
-    # client still sends the removed Store-mode flag.
-    grounded = bool(request.grounded and request.variant != "base")
+    # The variant owns the mode: Base is general chat by default, even if an
+    # old client still sends the removed Store-mode flag. --base-tools is the
+    # evaluation switch that lets Base take the same grounded path as
+    # Finetuned so the adapter has a tool-enabled control.
+    grounded = bool(
+        request.grounded
+        and (request.variant != "base" or allow_base_tools)
+    )
     system = request.system_prompt
     if not grounded and not system.strip():
         system = GENERAL_PERSONA
@@ -167,8 +322,17 @@ def _prompt_for_generate(
 # ---------------------------------------------------------------------------
 # app
 # ---------------------------------------------------------------------------
-def build_app(studio, adapter_path=None) -> FastAPI:
+def build_app(studio, adapter_path=None, *, base_tools=False) -> FastAPI:
     app = FastAPI(title="Local LLM Studio", version="1.0.0")
+    gate = _RequestGate(
+        MAX_CONCURRENT_REQUESTS, REQUEST_QUEUE_LIMIT, REQUEST_QUEUE_TIMEOUT
+    )
+    app.state.request_gate = gate
+    # MLX on one Metal device is not safe for concurrent forward passes. The
+    # admission gate lets up to five requests into the queue; this lock keeps
+    # the shared engine single-writer while they wait their turn.
+    model_lock = threading.Lock()
+    app.state.model_lock = model_lock
 
     # Two variants: the raw checkpoint and the same checkpoint plus the LoRA
     # adapter. The second loads lazily on first use, so a session that never
@@ -197,11 +361,15 @@ def build_app(studio, adapter_path=None) -> FastAPI:
 
     def _use_tool_agent(request: GenerateRequest) -> bool:
         # Finetuned is the store chat; Base is the general-chat variant.
+        # --base-tools is evaluation-only: it runs Base through the same
+        # store-agent path so the adapter has a fair, tool-enabled control.
         return bool(
             request.tool_mode
             and request.grounded
-            and request.variant == "finetuned"
-            and adapter_path
+            and (
+                (request.variant == "finetuned" and adapter_path)
+                or (request.variant == "base" and base_tools)
+            )
         )
 
     def _agent_messages(request: GenerateRequest) -> list[dict]:
@@ -237,35 +405,6 @@ def build_app(studio, adapter_path=None) -> FastAPI:
             misses=int(result.get("cache_misses") or 0),
             tokens_saved=int(result.get("cached_tokens") or 0),
         )
-
-    def _agent_products(result: dict) -> list[dict]:
-        from studio.store.tools import get_product
-
-        products: dict[str, dict] = {}
-        for group in result.get("tool_groups", []):
-            for response in group.get("responses", []):
-                name = response.get("name")
-                data = response.get("response")
-                rows = data if isinstance(data, list) else [data]
-                if name not in ("get_product", "search_products"):
-                    continue
-                for row in rows:
-                    if not isinstance(row, dict):
-                        continue
-                    sku = row.get("sku")
-                    if not sku:
-                        continue
-                    if sku in products:
-                        products[sku].update({
-                            key: value for key, value in row.items()
-                            if value not in (None, [], {})
-                        })
-                    else:
-                        products[sku] = dict(row)
-        return [
-            get_product(sku) or product
-            for sku, product in products.items()
-        ]
 
     # --- logging ----------------------------------------------------------
     @app.middleware("http")
@@ -328,6 +467,11 @@ def build_app(studio, adapter_path=None) -> FastAPI:
                 "finetuned": _variants["finetuned"] is not None
                 and _variants["finetuned"].loaded,
                 "adapter_configured": adapter_path is not None,
+                "base_tools": bool(base_tools),
+            },
+            "budget": {
+                **gate.snapshot(),
+                "max_tokens_per_request": MAX_REQUEST_TOKENS,
             },
         }
 
@@ -384,6 +528,7 @@ def build_app(studio, adapter_path=None) -> FastAPI:
                 "finetuned": _variants["finetuned"] is not None
                 and _variants["finetuned"].loaded,
                 "adapter_configured": adapter_path is not None,
+                "base_tools": bool(base_tools),
             },
         }
         if not studio.loaded:
@@ -495,11 +640,14 @@ def build_app(studio, adapter_path=None) -> FastAPI:
         # Lesson 29's arithmetic: tokens x cache is the memory cost, and the
         # model simply cannot attend past its window.
         limit = 131072
-        if len(ids) > INPUT_TOKEN_LIMIT:
+        if len(ids) + max_tokens > MAX_REQUEST_TOKENS:
             raise HTTPException(
                 status_code=422,
-                detail=f"prompt is {len(ids)} tokens; the input limit is "
-                       f"{INPUT_TOKEN_LIMIT}",
+                detail=(
+                    f"request needs {len(ids) + max_tokens} tokens "
+                    f"({len(ids)} prompt + {max_tokens} output); the per-request "
+                    f"budget is {MAX_REQUEST_TOKENS} tokens"
+                ),
             )
         from studio.models.loader import read_spec
 
@@ -541,6 +689,14 @@ def build_app(studio, adapter_path=None) -> FastAPI:
 
     @app.post("/generate")
     def generate(request: GenerateRequest) -> dict:
+        gate.acquire_or_429()
+        try:
+            with model_lock:
+                return _generate_impl(request)
+        finally:
+            gate.release()
+
+    def _generate_impl(request: GenerateRequest) -> dict:
         from studio.inference.settings import sample_token
 
         settings = _settings(request)
@@ -555,6 +711,9 @@ def build_app(studio, adapter_path=None) -> FastAPI:
                     engine,
                     _agent_messages(request),
                     max_new_tokens=min(max(1, request.max_tokens), 1024),
+                    prompt_token_limit=(
+                        MAX_REQUEST_TOKENS - min(max(1, request.max_tokens), 1024)
+                    ),
                     max_tool_groups=4,
                 )
             except Exception as exc:
@@ -570,7 +729,7 @@ def build_app(studio, adapter_path=None) -> FastAPI:
                 names = _agent_tool_names(result)
                 info(
                     "tool.agent_done",
-                    variant="finetuned",
+                    variant=request.variant,
                     tools=names,
                     tokens=result["generated_tokens"],
                     prompt_tokens=result["prompt_tokens"],
@@ -585,7 +744,7 @@ def build_app(studio, adapter_path=None) -> FastAPI:
                     elapsed_ms=round(result["total_seconds"] * 1000, 1),
                 )
                 return {
-                    "variant": "finetuned",
+                    "variant": request.variant,
                     "stopped": result["stop_reason"],
                     "text": result["text"],
                     "prompt_tokens": result["prompt_tokens"],
@@ -607,7 +766,9 @@ def build_app(studio, adapter_path=None) -> FastAPI:
                     "details_added": result.get("details_added", False),
                 }
 
-        text, grounded_meta = _prompt_for_generate(request, engine=engine)
+        text, grounded_meta = _prompt_for_generate(
+            request, engine=engine, allow_base_tools=base_tools
+        )
         ids = engine.encode(engine.chat_prompt(text))
         _check_budget(engine, ids, settings.max_tokens)
         cache = engine.new_cache()
@@ -667,6 +828,31 @@ def build_app(studio, adapter_path=None) -> FastAPI:
 
     @app.post("/generate/stream")
     def generate_stream(request: GenerateRequest) -> StreamingResponse:
+        gate.acquire_or_429()
+        acquired_model_lock = False
+        try:
+            model_lock.acquire()
+            acquired_model_lock = True
+            response = _generate_stream_impl(request)
+        except BaseException:
+            if acquired_model_lock:
+                model_lock.release()
+            gate.release()
+            raise
+        original_iterator = response.body_iterator
+
+        async def guarded_iterator():
+            try:
+                async for chunk in original_iterator:
+                    yield chunk
+            finally:
+                model_lock.release()
+                gate.release()
+
+        response.body_iterator = guarded_iterator()
+        return response
+
+    def _generate_stream_impl(request: GenerateRequest) -> StreamingResponse:
         from studio.inference.settings import sample_token
 
         settings = _settings(request)
@@ -696,6 +882,10 @@ def build_app(studio, adapter_path=None) -> FastAPI:
                             max_new_tokens=min(
                                 max(1, request.max_tokens), 1024
                             ),
+                            prompt_token_limit=(
+                                MAX_REQUEST_TOKENS
+                                - min(max(1, request.max_tokens), 1024)
+                            ),
                             max_tool_groups=4,
                             on_event=emit,
                         )
@@ -708,7 +898,7 @@ def build_app(studio, adapter_path=None) -> FastAPI:
 
                 yield _sse({
                     "event": "start",
-                    "variant": "finetuned",
+                    "variant": request.variant,
                     "grounded": True,
                     "tool": "agent",
                     "route_via": "model",
@@ -749,7 +939,7 @@ def build_app(studio, adapter_path=None) -> FastAPI:
                     elif kind == "__error__":
                         warn(
                             "tool.agent_failed",
-                            variant="finetuned",
+                            variant=request.variant,
                             error=event["error"][:300],
                         )
                         if "prompt tokens" in event["error"]:
@@ -818,7 +1008,7 @@ def build_app(studio, adapter_path=None) -> FastAPI:
                         _record_agent_cache(target, result)
                         info(
                             "tool.stream_done",
-                            variant="finetuned",
+                            variant=request.variant,
                             tools=names,
                             tokens=result["generated_tokens"],
                             prompt_tokens=result["prompt_tokens"],
@@ -853,7 +1043,9 @@ def build_app(studio, adapter_path=None) -> FastAPI:
                         yield "data: [DONE]" + chr(10) + chr(10)
                         return
 
-            text, grounded_meta = _prompt_for_generate(request, engine=engine)
+            text, grounded_meta = _prompt_for_generate(
+                request, engine=engine, allow_base_tools=base_tools
+            )
             ids = engine.encode(engine.chat_prompt(text))
             try:
                 _check_budget(engine, ids, settings.max_tokens)

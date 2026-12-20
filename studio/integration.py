@@ -110,8 +110,13 @@ def run_checks(studio) -> list:
             raise RuntimeError("history compaction lost the final answer")
         if any(message.get("tool_calls") for message in prepared):
             raise RuntimeError("history compaction kept old tool calls")
-        if "Order ORD-40212" not in facts:
-            raise RuntimeError("pinned old order fact missing")
+        if "Order ORD-40212" in facts:
+            raise RuntimeError("stale old order fact leaked into the current context")
+        recent_prepared, recent_facts = _prepare_history(old_turn + [
+            {"role": "user", "content": "follow-up one"},
+        ])
+        if "Order ORD-40212" not in recent_facts:
+            raise RuntimeError("pinned recent order fact missing")
         first_item = (result.get("items") or [{}])[0].get("name")
         details = _format_answer_details([{
             "calls": [{
@@ -128,9 +133,23 @@ def run_checks(studio) -> list:
         if "thumbnail" not in product or "title" not in product:
             raise RuntimeError("full product record missing API fields")
         from studio.store.tools import search_products
+        from studio.serving.studio_server import _agent_products
 
-        if not search_products(query="mascara"):
+        search_result = search_products(query="mascara")
+        if not search_result.get("products"):
             raise RuntimeError("free-text product search returned no results")
+        search_cards = _agent_products({
+            "tool_groups": [{
+                "responses": [{
+                    "name": "search_products",
+                    "response": search_result,
+                }],
+            }],
+        })
+        if [card.get("sku") for card in search_cards] != [
+            product.get("sku") for product in search_result["products"]
+        ]:
+            raise RuntimeError("search results did not reach product cards")
         if not any(message.get("tool_calls") for message in _prepare_history(
             old_turn + [{"role": "user", "content": "new question"}]
         )[0]):
