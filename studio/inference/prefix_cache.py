@@ -5,12 +5,14 @@ import time
 import mlx.core as mx
 from mlx_lm.models.cache import trim_prompt_cache
 
+
 def clone_cache(cache):
     # Independent copy of a cache, so one entry serves many requests.
     return [type(entry).from_state(entry.state) for entry in cache]
 
 
 _clone = clone_cache
+
 
 class PrefixCache:
     # A small LRU pool of KV caches keyed by their exact prompt tokens.
@@ -27,7 +29,7 @@ class PrefixCache:
 
     # --- pool -------------------------------------------------------------
     def take(self, tokens, *, count: bool = True) -> tuple[object | None, int]:
-        # Remove and return the cache for the longest matching prefix.
+        # Return a copy of the cache for the longest stored prefix of `tokens`.
         wanted = list(tokens)
         best_index = -1
         best_length = 0
@@ -38,7 +40,7 @@ class PrefixCache:
                 if len(stored) > best_length:
                     best_index = index
                     best_length = len(stored)
-        
+
         if best_index < 0:
             if count:
                 self.misses += 1
@@ -56,6 +58,7 @@ class PrefixCache:
 
     def put(self, tokens, cache) -> None:
         # Store a cache under these tokens, evicting the oldest if full.
+        # Invariant: `cache` holds exactly `tokens`, one position per token.
         stored = list(tokens)
         if not stored:
             return
@@ -123,23 +126,33 @@ class PrefixCache:
             learned = len(prefix_ids)
             self.put(prefix_ids, cache)
             cache, matched = self.take(ids, count=False)
-        
+
+        if cache is None:
+            cache = self.engine.new_cache()
+            matched = 0
+
         # An exact full match leaves nothing to prefill, and a forward needs at
         # least one token. Trim one token off the cache so that token is
-        # recomputed: one step instead of the whole prompt.
+        # recomputed: one step instead of the whole prompt. If the cache cannot
+        # be trimmed (for example a full rotating window), trim returns 0 and
+        # the cache is left unchanged, so start over instead of guessing.
         if matched >= len(ids):
-            trim_prompt_cache(cache, 1)
-            matched = len(ids) - 1
-        
+            if trim_prompt_cache(cache, 1) == 1:
+                matched = len(ids) - 1
+            else:
+                cache = self.engine.new_cache()
+                matched = 0
+
+        # `held` is the exact token sequence whose keys and values are in
+        # `cache`. It is updated alongside every forward call, so the key we
+        # store always matches the cache's real length.
+        held = ids[:matched]
         fresh = ids[matched:]
 
         started = time.perf_counter()
-        if cache is None:
-            cache = self.engine.new_cache()
-            logits = self.engine.forward(ids, cache)
-        else:
-            logits = self.engine.forward(fresh, cache)
+        logits = self.engine.forward(fresh, cache)
         mx.eval(logits)
+        held.extend(fresh)
         ttft = time.perf_counter() - started
 
         first = int(mx.argmax(logits[0, -1]))
@@ -147,14 +160,20 @@ class PrefixCache:
         for _ in range(max_tokens - 1):
             logits = self.engine.forward([generated[-1]], cache)
             mx.eval(logits)
+            held.append(generated[-1])
             token = int(mx.argmax(logits[0, -1]))
             if token == self.engine.tokenizer.eos_token_id:
                 break
             generated.append(token)
 
-        trim_prompt_cache(cache, len(generated))
-
-        self.put(ids, cache)
+        # The pool is keyed by prompt tokens, so store the cache under the prompt
+        # alone: trim the generated tokens back out first. If the cache cannot be
+        # trimmed, store it under the longer sequence it actually holds. Either
+        # way the key matches the cache's real length.
+        extra = len(held) - len(ids)
+        if extra > 0 and trim_prompt_cache(cache, extra) == extra:
+            held = held[: len(ids)]
+        self.put(held, cache)
 
         return {
             "text": self.engine.decode(generated),
@@ -165,5 +184,3 @@ class PrefixCache:
             "ttft": ttft,
             "new_tokens": len(generated),
         }
-
-        
